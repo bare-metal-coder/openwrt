@@ -35,7 +35,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -372,7 +372,8 @@
+@@ -408,7 +408,8 @@ static int send_auth_reply(struct hostap
  #endif /* CONFIG_IEEE8021X_AUTH */
  
  #ifdef CONFIG_IEEE80211BE
@@ -45,14 +45,17 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  		ml_resp = hostapd_ml_auth_resp(hapd);
  		if (!ml_resp)
  			return -1;
-@@ -551,13 +552,22 @@
+@@ -587,15 +588,25 @@ static void handle_auth_ft_finish(void *
  {
  	struct hostapd_data *hapd = ctx;
  	struct sta_info *sta;
 +	const u8 *reply_dst = dst;
  	int reply_res;
  
+ 	connect_refused_notify(hapd, dst, status, HOSTAPD_UBUS_RSN_ERROR_AUTH,
+ 			       NULL, 0);
 -	reply_res = send_auth_reply(hapd, NULL, dst, WLAN_AUTH_FT,
++
 +	sta = ap_get_sta(hapd, dst);
 +#ifdef CONFIG_IEEE80211BE
 +	if (!sta)
@@ -70,7 +73,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  	if (sta == NULL)
  		return;
  
-@@ -952,7 +962,8 @@
+@@ -990,7 +1001,8 @@ static struct wpabuf * auth_build_sae_co
  	const u8 *own_addr = hapd->own_addr;
  
  #ifdef CONFIG_IEEE80211BE
@@ -80,7 +83,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  		own_addr = hapd->mld->mld_addr;
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -3361,11 +3372,17 @@
+@@ -3405,13 +3417,19 @@ static void handle_auth_fils_finish(stru
  				    struct wpabuf *data, int pub)
  {
  	u16 auth_alg;
@@ -89,6 +92,8 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  	auth_alg = (pub ||
  		    resp == WLAN_STATUS_FINITE_CYCLIC_GROUP_NOT_SUPPORTED) ?
  		WLAN_AUTH_FILS_SK_PFS : WLAN_AUTH_FILS_SK;
+ 	connect_refused_notify(hapd, sta->addr, resp,
+ 			       HOSTAPD_UBUS_RSN_ERROR_FILS, NULL, 0);
 -	send_auth_reply(hapd, sta, sta->addr, auth_alg, 2, resp,
 +#ifdef CONFIG_IEEE80211BE
 +	if (ap_sta_is_mld(hapd, sta) &&
@@ -99,24 +104,22 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  			data ? wpabuf_head(data) : (u8 *) "",
  			data ? wpabuf_len(data) : 0, "auth-fils-finish");
  	wpabuf_free(data);
-@@ -4619,9 +4636,13 @@
+@@ -4749,9 +4767,13 @@ static void handle_auth(struct hostapd_d
  			  ETH_ALEN);
  		link_addr_changed = sta->added_unassoc &&
  			!ether_addr_equal(link_addr, peer_addr);
--	}
--
--	if ((!sta->added_unassoc || link_addr_changed) &&
 +		os_memcpy(sta->auth_link_addr, link_addr, ETH_ALEN);
 +	} else if (auth_transaction == 1) {
 +		os_memset(sta->auth_link_addr, 0, ETH_ALEN);
-+	}
-+
+ 	}
+ 
+-	if ((!sta->added_unassoc || link_addr_changed) &&
 +	if ((!(sta->flags & WLAN_STA_MFP) || !ap_sta_is_authorized(sta)) &&
 +	    (!sta->added_unassoc || link_addr_changed) &&
  	    auth_transaction == 1) {
  		ap_sta_free_sta_profile(&sta->mld_info);
  		os_memset(&sta->mld_info, 0, sizeof(sta->mld_info));
-@@ -4631,6 +4652,7 @@
+@@ -4761,6 +4783,7 @@ static void handle_auth(struct hostapd_d
  
  			ap_sta_set_mld(sta, true);
  			sta->mld_assoc_link_id = link_id;
@@ -126,7 +129,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  			 * Set the MLD address as the station address and the
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -144,7 +144,7 @@
+@@ -165,7 +165,7 @@ struct sta_info * ap_get_link_sta(struct
  const u8 * ap_sta_link_addr(struct hostapd_data *hapd, struct sta_info *sta)
  {
  #ifdef CONFIG_IEEE80211BE
@@ -135,12 +138,10 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  
  	if (ap_sta_is_mld(hapd, sta) && !is_zero_ether_addr(link_addr))
  		return link_addr;
-@@ -414,6 +414,37 @@
- 	sta->flags |= WLAN_STA_AUTH;
- 	ap_sta_set_sa_query_timeout(hapd, sta, 0);
+@@ -437,6 +437,37 @@ int ap_sta_reset_prev_assoc(struct hosta
  	return 0;
-+}
-+
+ }
+ 
 +
 +void ap_sta_clear_failed_mld_auth(struct hostapd_data *hapd,
 +				  struct sta_info *psta)
@@ -170,12 +171,14 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 +		clear_wpa_sm_for_all_sta(lhapd, sm);
 +		wpa_auth_sta_deinit(sm);
 +	}
- }
- 
++}
++
  #endif /* CONFIG_IEEE80211BE */
+ 
+ 
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -346,6 +346,8 @@
+@@ -362,6 +362,8 @@ struct sta_info {
  
  #ifdef CONFIG_IEEE80211BE
  	struct mld_info mld_info;
@@ -184,7 +187,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  	u8 mld_assoc_link_id;
  	struct link_reconf_req_list *reconf_req;
  	bool link_removal_tx;
-@@ -482,6 +484,8 @@
+@@ -546,6 +548,8 @@ void clear_wpa_sm_for_each_partner_link(
  					struct sta_info *psta);
  void clear_wpa_sm_for_all_sta(struct hostapd_data *hapd,
  			      struct wpa_state_machine *wpa_sm);
@@ -195,7 +198,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  void ap_sta_free_wpa_sm(struct hostapd_data *hapd, struct sta_info *sta);
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1019,6 +1019,8 @@
+@@ -1065,6 +1065,8 @@ sae_confirm_skip_fixed_fields(struct hos
  	 * on the MLD MAC address.
  	 */
  	sta = ap_get_sta(hapd, mgmt->sa);

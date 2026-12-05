@@ -4,13 +4,13 @@ Upstream submission: deploy/0001-hostapd-AP-find-BSSID-*.patch
 
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1974,7 +1974,34 @@
+@@ -2034,7 +2034,34 @@ static void hostapd_rx_from_unknown_sta(
  					const u8 *bssid, const u8 *addr,
-					int wds, int link_id)
+ 					int wds, int link_id)
  {
 +	struct hostapd_data *orig_hapd = hapd;
 +
- 	hapd = get_hapd_bssid(hapd->iface, bssid, link_id);
+ 	hapd = get_hapd_bssid_rx(hapd->iface, bssid, addr, link_id);
 +
 +	/*
 +	 * With multiple BSSes on a single wiphy (e.g. an MLD interface next
@@ -27,8 +27,8 @@ Upstream submission: deploy/0001-hostapd-AP-find-BSSID-*.patch
 +		for (i = 0; i < orig_hapd->iface->interfaces->count; i++) {
 +			struct hostapd_data *h;
 +
-+			h = get_hapd_bssid(orig_hapd->iface->interfaces->iface[i],
-+					   bssid, link_id);
++			h = get_hapd_bssid_rx(orig_hapd->iface->interfaces->iface[i],
++					      bssid, addr, link_id);
 +			if (h && h != HAPD_BROADCAST) {
 +				hapd = h;
 +				break;
