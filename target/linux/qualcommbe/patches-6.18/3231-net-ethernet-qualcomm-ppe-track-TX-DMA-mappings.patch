@@ -20,7 +20,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 ---
 --- a/drivers/net/ethernet/qualcomm/ppe/edma_tx.c
 +++ b/drivers/net/ethernet/qualcomm/ppe/edma_tx.c
-@@ -110,6 +110,67 @@
+@@ -110,6 +110,67 @@ void edma_tx_xmit_segs(struct net_device
  	}
  }
  
@@ -88,12 +88,12 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  /**
   * edma_tx_complete - Reap Tx completion descriptors.
   * @work_to_do: Work to do.
-@@ -125,13 +186,12 @@
+@@ -125,13 +186,12 @@ u32 edma_tx_complete(u32 work_to_do, str
  	struct edma_txcmpl_stats *txcmpl_stats = &txcmpl_ring->txcmpl_stats;
  	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
  	struct regmap *regmap = ppe_dev->regmap;
--	u32 cons_idx, end_idx, data, cpu_id;
-+	u32 cons_idx, data, cpu_id;
+-	u32 cons_idx, end_idx, data, cpu_id, queue_id;
++	u32 cons_idx, data, cpu_id, queue_id;
  	struct device *dev = ppe_dev->dev;
  	u32 avail, count, txcmpl_errors;
  	struct edma_txcmpl_desc *txcmpl;
@@ -104,7 +104,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  	u32 reg;
  
  	cons_idx = txcmpl_ring->cons_idx;
-@@ -161,67 +221,59 @@
+@@ -161,26 +221,26 @@ u32 edma_tx_complete(u32 work_to_do, str
  
  	count = avail;
  
@@ -128,49 +128,27 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 +				dev_err(dev, "Error 0x%0x observed in tx complete %d ring\n",
 +					txcmpl_errors, txcmpl_ring->id);
 +
-+			u64_stats_update_begin(&txcmpl_stats->syncp);
-+			++txcmpl_stats->errors;
-+			u64_stats_update_end(&txcmpl_stats->syncp);
-+		}
-+
-+		if (unlikely(!buf || !buf->mapped)) {
-+			if (net_ratelimit())
-+				dev_warn(dev, "Invalid cons_idx:%u prod_idx:%u word2:%x word3:%x\n",
-+					 cons_idx, prod_idx, txcmpl->word2, txcmpl->word3);
-+
-+			u64_stats_update_begin(&txcmpl_stats->syncp);
-+			++txcmpl_stats->invalid_buffer;
-+			u64_stats_update_end(&txcmpl_stats->syncp);
-+			goto next;
-+		}
-+
-+		skb = buf->skb;
-+		edma_tx_buffer_unmap(buf);
-+		buf->skb = NULL;
-+
-+		if (more) {
  			u64_stats_update_begin(&txcmpl_stats->syncp);
- 			++txcmpl_stats->desc_with_more_bit;
+-			++txcmpl_stats->desc_with_more_bit;
++			++txcmpl_stats->errors;
  			u64_stats_update_end(&txcmpl_stats->syncp);
 -			cons_idx = ((cons_idx + 1) & EDMA_TX_RING_SIZE_MASK);
 -			txcmpl = EDMA_TXCMPL_DESC(txcmpl_ring, cons_idx);
 -			continue;
--		}
--
+ 		}
+ 
 -		/* Find and free the skb for Tx completion. */
 -		skb = (struct sk_buff *)EDMA_TXCMPL_OPAQUE_GET(txcmpl);
 -		if (unlikely(!skb)) {
-+		} else if (unlikely(!skb)) {
++		if (unlikely(!buf || !buf->mapped)) {
  			if (net_ratelimit())
--				dev_warn(dev, "Invalid cons_idx:%u prod_idx:%u word2:%x word3:%x\n",
--					 cons_idx, prod_idx, txcmpl->word2, txcmpl->word3);
--
-+				dev_warn(dev, "Missing skb at cons_idx:%u word2:%x\n",
-+					 cons_idx, txcmpl->word2);
+ 				dev_warn(dev, "Invalid cons_idx:%u prod_idx:%u word2:%x word3:%x\n",
+ 					 cons_idx, prod_idx, txcmpl->word2, txcmpl->word3);
+@@ -188,40 +248,32 @@ u32 edma_tx_complete(u32 work_to_do, str
  			u64_stats_update_begin(&txcmpl_stats->syncp);
  			++txcmpl_stats->invalid_buffer;
  			u64_stats_update_end(&txcmpl_stats->syncp);
- 		} else {
+-		} else {
 -
 -			/* Retrieve pool id for unmapping.
 -			 * 0 for linear skb and (pool id - 1) represents nr_frag index.
@@ -181,11 +159,28 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 -			} else {
 -				u8 frag_index = (EDMA_TXCOMP_POOL_ID_GET(txcmpl) - 1);
 -				skb_frag_t *frag = &skb_shinfo(skb)->frags[frag_index];
--
++			goto next;
++		}
+ 
 -				dma_unmap_page(dev, virt_to_phys(frag),
 -					       PAGE_SIZE, DMA_TO_DEVICE);
 -			}
--
++		skb = buf->skb;
++		edma_tx_buffer_unmap(buf);
++		buf->skb = NULL;
+ 
++		if (more) {
++			u64_stats_update_begin(&txcmpl_stats->syncp);
++			++txcmpl_stats->desc_with_more_bit;
++			u64_stats_update_end(&txcmpl_stats->syncp);
++		} else if (unlikely(!skb)) {
++			if (net_ratelimit())
++				dev_warn(dev, "Missing skb at cons_idx:%u word2:%x\n",
++					 cons_idx, txcmpl->word2);
++			u64_stats_update_begin(&txcmpl_stats->syncp);
++			++txcmpl_stats->invalid_buffer;
++			u64_stats_update_end(&txcmpl_stats->syncp);
++		} else {
  			dev_dbg(dev, "TXCMPL: skb:%pK, skb->len %d, skb->data_len %d, cons_idx:%d prod_idx:%d word2:0x%x word3:0x%x\n",
  				skb, skb->len, skb->data_len, cons_idx, prod_idx,
  				txcmpl->word2, txcmpl->word3);
@@ -208,17 +203,13 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  		cons_idx = ((cons_idx + 1) & EDMA_TX_RING_SIZE_MASK);
  		txcmpl = EDMA_TXCMPL_DESC(txcmpl_ring, cons_idx);
  	}
-@@ -317,51 +369,21 @@
+@@ -325,51 +377,21 @@ irqreturn_t edma_tx_handle_irq(int irq,
  	return IRQ_HANDLED;
  }
  
 -static void edma_tx_dma_unmap_frags(struct sk_buff *skb, u32 nr_frags)
-+static int edma_tx_skb_nr_frags(struct edma_txdesc_ring *txdesc_ring,
-+				struct edma_txdesc_pri **txdesc,
-+				struct sk_buff *skb, u32 *hw_next_to_use,
-+				u32 *num_descs)
- {
- 	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
+-{
+-	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
 -	struct device *dev = ppe_dev->dev;
 -	u32 buf_len = 0;
 -	u8 i = 0;
@@ -239,15 +230,19 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 -static u32 edma_tx_skb_nr_frags(struct edma_txdesc_ring *txdesc_ring,
 -				struct edma_txdesc_pri **txdesc, struct sk_buff *skb,
 -				u32 *hw_next_to_use, u32 *invalid_frag)
--{
++static int edma_tx_skb_nr_frags(struct edma_txdesc_ring *txdesc_ring,
++				struct edma_txdesc_pri **txdesc,
++				struct sk_buff *skb, u32 *hw_next_to_use,
++				u32 *num_descs)
+ {
 -	u32 nr_frags = 0, buf_len = 0, num_descs = 0, start_idx = 0, end_idx = 0;
--	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
+ 	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
 -	u32 start_hw_next_to_use = *hw_next_to_use;
  	struct edma_txdesc_pri *txd = *txdesc;
  	struct device *dev = ppe_dev->dev;
 +	u32 nr_frags = skb_shinfo(skb)->nr_frags;
  	u8 i = 0;
--
+ 
 -	/* Hold onto the index mapped to *txdesc.
 -	 * This will be the index previous to that of current *hw_next_to_use.
 -	 */
@@ -258,7 +253,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 -	nr_frags = skb_shinfo(skb)->nr_frags;
 -	num_descs = nr_frags;
 -	i = 0;
- 
+-
  	while (nr_frags--) {
  		skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
  		dma_addr_t buff_addr;
@@ -266,7 +261,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  
  		buf_len = skb_frag_size(frag);
  
-@@ -370,7 +392,6 @@
+@@ -378,7 +400,6 @@ static u32 edma_tx_skb_nr_frags(struct e
  		 * if there is nothing but header in the primary segment.
  		 */
  		if (unlikely(buf_len == 0)) {
@@ -274,7 +269,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  			i++;
  			continue;
  		}
-@@ -387,27 +408,23 @@
+@@ -395,27 +416,23 @@ static u32 edma_tx_skb_nr_frags(struct e
  					     DMA_TO_DEVICE);
  		if (dma_mapping_error(dev, buff_addr)) {
  			dev_dbg(dev, "Unable to dma first descriptor for nr_frags tx\n");
@@ -306,7 +301,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  }
  
  static void edma_tx_fill_desc(struct edma_port_priv *port_priv,
-@@ -523,76 +540,36 @@
+@@ -531,76 +548,36 @@ static struct edma_txdesc_pri *edma_tx_s
  
  	/* Set packet length in the descriptor. */
  	EDMA_TXDESC_DATA_LEN_SET(txd, buf_len);
@@ -394,7 +389,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  		}
  
  		u64_stats_update_begin(&stats->syncp);
-@@ -602,21 +579,9 @@
+@@ -610,21 +587,9 @@ static u32 edma_tx_skb_sg_fill_desc(stru
  
  	/* Process skb if it has frag_list */
  	if (unlikely(skb_has_frag_list(skb))) {
@@ -416,7 +411,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  
  			/* This case could happen during the packet decapsulation.
  			 * All header content might be removed.
-@@ -641,26 +606,24 @@
+@@ -649,27 +614,25 @@ static u32 edma_tx_skb_sg_fill_desc(stru
  			EDMA_TXDESC_BUFFER_ADDR_SET(txd, buff_addr);
  			EDMA_TXDESC_DATA_LEN_SET(txd, buf_len);
  			EDMA_TXDESC_POOL_ID_SET(txd, 0);
@@ -447,13 +442,14 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 +					*txdesc = NULL;
 +					return ret;
  				}
--
+ 
 -				num_descs += num_nr_frag;
 -				num_sg_frag_list += num_nr_frag;
- 
+-
  				/* Update fraglist with nr_frag stats. */
  				u64_stats_update_begin(&stats->syncp);
-@@ -671,36 +634,22 @@
+ 				stats->tx_fraglist_with_nr_frags_pkts++;
+@@ -679,36 +642,22 @@ skip_primary:
  
  		EDMA_TXDESC_ENDIAN_SET(txd);
  
@@ -494,7 +490,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  }
  
  static u32 edma_tx_avail_desc(struct edma_txdesc_ring *txdesc_ring,
-@@ -744,12 +693,13 @@
+@@ -752,12 +701,13 @@ enum edma_tx_status edma_tx_ring_xmit(st
  	struct ppe_port *port = port_priv->ppe_port;
  	struct regmap *regmap = ppe_dev->regmap;
  	struct edma_txdesc_pri *txdesc = NULL;
@@ -509,7 +505,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  
  	if (unlikely(!(txdesc_ring->avail_desc)))  {
  		txdesc_ring->avail_desc = edma_tx_avail_desc(txdesc_ring,
-@@ -828,13 +778,13 @@
+@@ -836,13 +786,13 @@ enum edma_tx_status edma_tx_ring_xmit(st
  			return EDMA_TX_FAIL_NO_DESC;
  		}
  
@@ -529,24 +525,23 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  			u64_stats_update_begin(&txdesc_stats->syncp);
  			++txdesc_stats->no_desc_avail;
  			u64_stats_update_end(&txdesc_stats->syncp);
-@@ -842,10 +792,10 @@
+@@ -850,10 +800,10 @@ enum edma_tx_status edma_tx_ring_xmit(st
  		}
  	}
  
 -	/* Set the skb pointer to the descriptor's opaque field/s
 -	 * on the last descriptor of the packet/SG packet.
--	 */
--	EDMA_TXDESC_OPAQUE_SET(txdesc, skb);
 +	/* The last descriptor owns the skb until all of the packet's DMA
 +	 * descriptors have completed.
-+	 */
+ 	 */
+-	EDMA_TXDESC_OPAQUE_SET(txdesc, skb);
 +	((struct edma_tx_buffer *)EDMA_TXDESC_OPAQUE_GET(txdesc))->skb = skb;
  
  	/* Update producer index. */
  	txdesc_ring->prod_idx = hw_next_to_use & EDMA_TXDESC_PROD_IDX_MASK;
 --- a/drivers/net/ethernet/qualcomm/ppe/edma_tx.h
 +++ b/drivers/net/ethernet/qualcomm/ppe/edma_tx.h
-@@ -276,6 +276,22 @@
+@@ -276,6 +276,22 @@ struct edma_txcmpl_desc {
  };
  
  /**
@@ -569,7 +564,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
   * struct edma_txdesc_ring - EDMA Tx descriptor ring
   * @prod_idx: Producer index
   * @id: Tx ring number
-@@ -283,6 +299,7 @@
+@@ -283,6 +299,7 @@ struct edma_txcmpl_desc {
   * @pdesc: Primary descriptor ring virtual address
   * @pdma: Primary descriptor ring physical address
   * @sdesc: Secondary descriptor ring virtual address
@@ -577,7 +572,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
   * @tx_desc_stats: Tx descriptor ring statistics
   * @sdma: Secondary descriptor ring physical address
   * @count: Number of descriptors
-@@ -295,6 +312,7 @@
+@@ -295,6 +312,7 @@ struct edma_txdesc_ring {
  	struct edma_txdesc_pri *pdesc;
  	dma_addr_t pdma;
  	struct edma_txdesc_sec *sdesc;
@@ -585,7 +580,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  	struct edma_txdesc_stats txdesc_stats;
  	dma_addr_t sdma;
  	u32 count;
-@@ -334,8 +352,9 @@
+@@ -334,8 +352,9 @@ enum edma_tx_status edma_tx_ring_xmit(st
  			       struct edma_txdesc_ring *txdesc_ring,
  			       struct edma_port_tx_stats *stats, int src_vp);
  void edma_tx_xmit_segs(struct net_device *dev, struct sk_buff *segs,
@@ -599,7 +594,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  		     struct edma_txcmpl_ring *txcmpl_ring);
 --- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.c
 +++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.c
-@@ -24,9 +24,6 @@
+@@ -24,9 +24,6 @@ static void edma_cfg_txcmpl_ring_cleanup
  	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
  	struct device *dev =  ppe_dev->dev;
  
@@ -609,7 +604,7 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
  	/* Free Tx cmpl ring descriptors. */
  	dma_free_coherent(dev, sizeof(struct edma_txcmpl_desc)
  			  * txcmpl_ring->count, txcmpl_ring->desc,
-@@ -55,29 +52,11 @@
+@@ -55,29 +52,11 @@ static int edma_cfg_txcmpl_ring_setup(st
  static void edma_cfg_tx_desc_ring_cleanup(struct edma_txdesc_ring *txdesc_ring)
  {
  	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
@@ -633,23 +628,19 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 -		txdesc = EDMA_TXDESC_PRI_DESC(txdesc_ring, cons_idx);
 -		skb = (struct sk_buff *)EDMA_TXDESC_OPAQUE_GET(txdesc);
 -		dev_kfree_skb_any(skb);
--
+ 
 -		cons_idx = ((cons_idx + 1) & EDMA_TX_RING_SIZE_MASK);
 -	}
-+
 +	edma_tx_ring_buffers_cleanup(txdesc_ring);
 +	kvfree(txdesc_ring->buf);
 +	txdesc_ring->buf = NULL;
  
  	/* Free Tx ring descriptors. */
  	dma_free_coherent(dev, (sizeof(struct edma_txdesc_pri)
-@@ -121,6 +100,22 @@
- 				  txdesc_ring->pdma);
- 		txdesc_ring->pdesc = NULL;
- 		txdesc_ring->pdma = (dma_addr_t)0;
-+		return -ENOMEM;
-+	}
-+
+@@ -124,6 +103,22 @@ static int edma_cfg_tx_desc_ring_setup(s
+ 		return -ENOMEM;
+ 	}
+ 
 +	txdesc_ring->buf = kvcalloc(txdesc_ring->count,
 +				    sizeof(*txdesc_ring->buf), GFP_KERNEL);
 +	if (unlikely(!txdesc_ring->buf)) {
@@ -663,6 +654,9 @@ Signed-off-by: JiaY-shi <shi05275@163.com>
 +				  txdesc_ring->pdma);
 +		txdesc_ring->pdesc = NULL;
 +		txdesc_ring->pdma = 0;
- 		return -ENOMEM;
- 	}
++		return -ENOMEM;
++	}
++
+ 	return 0;
+ }
  
